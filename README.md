@@ -1,86 +1,87 @@
 # agent-eval-kit
 
-Deterministic, dependency-free evaluation toolkit for LLM agents. Define test
-cases, record agent traces (tool calls, outputs, timing), score them with
-rule-based scorers, and get aggregate reports — no real LLM, no network, no
-randomness. Pure Python 3.11+ standard library.
+**A zero-dependency, offline evaluation harness for LLM agents: deterministic
+rule-based scoring, statistical run comparison, regression gating, and
+cost/latency accounting — pure Python 3.11+ standard library, no network, no
+model API calls.**
 
-## Features
-
-- **Cases**: `EvalCase` with id, prompt, expected value, scorer configuration,
-  and tags; load from dicts, JSON strings, or JSON files.
-- **Traces**: record tool calls (name, arguments, result), final output, and
-  elapsed time with an injectable clock (`ManualClock`) so timing is fully
-  deterministic in tests.
-- **Rule-based scorers**: exact match, regex, JSON structure, tool-call
-  sequence, and numeric tolerance. Every scorer returns a 0–1 score plus a
-  human-readable reason; structural scorers give partial credit per check.
-- **Reports**: threshold-based pass rate, per-scorer averages, per-tag
-  statistics, and failure lists, as a dict, plain text, or Markdown.
-- **Deterministic replay**: scoring is a pure function of (case, trace), so a
-  recorded trace re-scores to identical results forever.
-- **Any agent**: the runner accepts any callable `prompt -> (output, tool_calls)`
-  (plain strings and dicts also work). Agent exceptions become failed cases,
-  never crashes. A deterministic fake agent is built in for demos.
-
-## Installation
-
-```bash
-pip install agent-eval-kit
-```
-
-From source:
-
-```bash
-git clone https://github.com/xx6708603-sys/agent-eval-kit.git
-cd agent-eval-kit
-pip install -e .
-```
-
-Or run without installing by putting `src/` on `PYTHONPATH`.
+You bring any callable agent (your provider wrapper, a recorded trace, or the
+built-in fake agent). The kit scores it deterministically, tells you whether a
+new version is actually better or just lucky, gates regressions in CI, and
+accounts for tokens and latency. 132 tests, ~3,350 lines of source, zero
+dependencies.
 
 ## Quick start
+
+**Step 1 — get the code.** Clone the repo and run from source (no install
+needed), or `pip install .` from the repo root:
+
+```bash
+git clone https://github.com/shaodi2026/agent-eval-kit
+cd agent-eval-kit
+PYTHONPATH=src python3 examples/demo.py
+```
+
+**Step 2 — define cases and score your agent.** Cases are plain dicts/JSON;
+the agent is any callable `prompt -> output` (optionally returning tool calls):
 
 ```python
 from agent_eval_kit import Runner, load_cases_from_dicts, make_fake_agent
 
 cases = load_cases_from_dicts([
     {"id": "capital", "prompt": "What is the capital of France?",
-      "tags": ["geography"],
-      "scorers": [{"type": "exact", "expected": "Paris"}]},
-    {"id": "math", "prompt": "What is 2 + 2?", "tags": ["math"],
-      "scorers": [{"type": "numeric_tolerance", "expected_value": 4, "tolerance": 0.01}]},
+     "scorers": [{"type": "exact", "expected": "Paris"}]},
+    {"id": "math", "prompt": "What is 2 + 2?",
+     "scorers": [{"type": "numeric_tolerance", "expected_value": 4, "tolerance": 0.01}]},
 ])
 
-report = Runner(make_fake_agent(), threshold=1.0).run(cases)
-print(report.to_text())
-print(report.pass_rate)  # 1.0
+report = Runner(make_fake_agent()).run(cases)   # swap in your own callable here
+print(f"pass rate {report.pass_rate:.0%}, mean score {report.mean_score:.3f}")
+print(report.to_markdown())
 ```
 
-Bring your own agent — anything callable works:
+**Step 3 — compare runs and gate regressions.** Keep a baseline report, run
+the candidate, and let explicit thresholds decide pass/fail:
 
 ```python
-def my_agent(prompt: str):
-    return "Paris", [{"name": "lookup", "arguments": {"query": prompt}}]
+from agent_eval_kit import RegressionConfig, Runner, check_regressions
 
-report = Runner(my_agent).run(cases)
-data = report.to_dict()       # machine-readable
-markdown = report.to_markdown()  # for PRs / docs
+def agent_v1(prompt): return "Paris" if "france" in prompt.lower() else "4"
+def agent_v2(prompt): return "London" if "france" in prompt.lower() else "4"   # regression!
+
+baseline = Runner(agent_v1).run(cases)
+candidate = Runner(agent_v2).run(cases)
+gate = check_regressions(baseline, candidate, RegressionConfig(max_pass_to_fail=0))
+print(gate.to_text())
+print("gate passed:", gate.passed)   # in CI: raise SystemExit(0 if gate.passed else 1)
 ```
 
-Record and replay traces:
+(Swap in your own agent callables; a fuller end-to-end version with cost
+accounting is in `examples/regression_gate.py`.)
 
-```python
-from agent_eval_kit import replay_report
+## Features
 
-traces = [r.trace for r in report.results]   # traces are JSON-serializable
-replayed = replay_report(cases, traces)      # identical scores, guaranteed
-```
+| Area | What you get |
+| --- | --- |
+| Cases | `EvalCase` (id, prompt, expected, scorer config, tags, metadata); load from dicts, JSON, JSON files, or JSONL with per-row error reports |
+| Traces | Tool calls, output, timing via injectable clock (`ManualClock` for deterministic tests); JSON serialization; deterministic replay |
+| Scorers | Exact match, regex, JSON structure (keys/types/subset), tool-call sequence (order/required/forbidden/argument subsets), numeric tolerance — each returns a 0–1 score with a human-readable reason and partial credit where sensible |
+| Scorer composition | `weighted`, `all_of` (min/product), `any_of`, `not`, `threshold` — nestable, usable from JSON case configs |
+| Reports | Pass rate, per-scorer averages, per-tag stats, failure lists; dict / text / Markdown / self-contained HTML; file writers |
+| Statistics | Mean/median/percentiles, Wilson intervals, seeded bootstrap CIs, paired bootstrap, exact sign test, Cohen's dz, pass@k and pass^k |
+| Run comparison | Per-case deltas aligned by id, win/tie/loss, pass↔fail flips, bootstrap CI + effect size on the mean difference |
+| Regression gate | Thresholds on pass-rate drop, mean-score drop, per-case drops, and pass→fail flips; optional "must be statistically significant" mode; human-readable failure reasons |
+| Repeated runs | pass@k / pass^k per case, majority pass rate, always/never/flaky classification, flaky-case detection with flip counts |
+| Cost & latency | Token usage attached to traces, caller-supplied pricing table (no baked-in provider prices), cost per case / per pass / per tag, latency percentiles |
+| Dataset hygiene | Validation (duplicate ids/prompts, broken scorer configs), near-duplicate detection (token Jaccard), train/test leakage checks, deterministic stratified splits |
+| Determinism | Scoring is a pure function of (case, trace); every randomized procedure takes an explicit seed |
 
-## Example output
+## Demo
 
-Real output of `PYTHONPATH=src python3 examples/demo.py` (six cases against
-the built-in fake agent, one intentionally impossible):
+`PYTHONPATH=src python3 examples/demo.py` evaluates the built-in fake agent
+on six cases (one intentionally impossible), prints text + Markdown reports,
+and verifies that replaying the recorded traces reproduces the live pass
+rate. Exact output:
 
 ```text
 Agent Eval Report
@@ -167,55 +168,205 @@ Failures: impossible
 Replay pass rate matches live run: True (83.3%)
 ```
 
-## Scorers
+A second demo, `examples/regression_gate.py`, shows the v1-vs-v2 comparison
+and regression gate end to end, including cost accounting.
 
-| Type | Config keys | Behavior |
-| --- | --- | --- |
-| `exact` | `expected`, `case_sensitive`, `strip` | 1.0 iff output equals expected (after optional strip/case folding) |
-| `regex` | `pattern`, `flags` (`"i"`, `"m"`, `"s"`) | 1.0 iff the pattern searches successfully; invalid patterns score 0 with a reason |
-| `json_structure` | `required_keys`, `types`, `subset` | Parses JSON output; partial credit per check (keys present, value types, recursive subset match) |
-| `tool_sequence` | `expected_sequence`, `required_tools`, `forbidden_tools`, `param_subsets`, `strict` | Partial credit per check; sequence is an ordered subsequence unless `strict`; argument subsets match recursively |
-| `numeric_tolerance` | `expected_value`, `tolerance`, `relative_tolerance`, `field` | Full credit within tolerance, linear decay to 0 at 10× tolerance; `field` extracts a dotted path from JSON output |
+## Benchmarks
 
-Scorer configuration lives on each case as plain dicts, so case suites are
-just JSON:
+Measured on the build machine (Linux x86_64, Python 3.12.3, shared vCPU —
+treat absolute numbers as indicative; re-run `benchmarks/bench.py` on your
+own hardware). Best of 3 runs after one warmup, seeded synthetic data:
 
-```json
-{"id": "refund", "prompt": "Refund order A-100", "tags": ["tools"],
-  "scorers": [
-    {"type": "tool_sequence", "expected_sequence": ["lookup_order", "issue_refund"],
-      "param_subsets": {"issue_refund": {"order_id": "A-100"}}}]}
-```
-
-A case with no scorers defaults to exact match against its `expected` value.
-A case passes when its mean scorer score reaches the runner threshold
-(default `1.0`) and the agent did not raise.
-
-## Design notes
-
-- **Determinism first.** Scorers are pure functions; there is no randomness,
-  no wall-clock dependence in scoring, and trace timing comes from an
-  injectable clock. The same case + trace always yields the same scores,
-  which makes replay and regression testing trivial.
-- **Failures are data.** Empty outputs, invalid JSON, out-of-order tool
-  calls, and agent exceptions all produce scored failures with reasons
-  instead of raising, so one bad case never sinks a suite.
-- **Partial credit where it helps.** JSON-structure and tool-sequence
-  scorers report `passed/total` checks; numeric tolerance decays linearly
-  outside the tolerance band. Exact and regex stay binary on purpose.
-- **Zero dependencies.** Standard library only, so the kit runs anywhere
-  Python 3.11+ runs, including locked-down CI.
-
-## Running the tests
+| Benchmark | Time | Throughput |
+| --- | ---: | ---: |
+| Score 10,000 cases (mixed scorers) | 2,009 ms | 4,977 cases/s |
+| Run 1,000 cases end-to-end (fake agent) | 67 ms | 14,925 cases/s |
+| Bootstrap mean CI, n=500, 1,000 resamples | 118 ms | 8,447 resamples/s |
+| Paired bootstrap diff, n=500, 1,000 resamples | 296 ms | 3,374 resamples/s |
+| Compare two 1,000-case reports (bootstrap 2,000) | 1,099 ms | 0.91 comparisons/s |
+| Load 10,000 JSONL rows | 285 ms | 35,048 rows/s |
+| Near-duplicate scan, 500 cases (O(n²)) | 314 ms | 396,915 pairs/s |
+| Repeated-run analysis, 5 runs × 500 cases | 7 ms | 139 analyses/s |
+| Render HTML report, 1,000 cases | 19 ms | 52 reports/s |
+| Render Markdown report, 1,000 cases | 20 ms | 51 reports/s |
 
 ```bash
-PYTHONPATH=src python3 -m unittest discover -s tests -v
+PYTHONPATH=src python3 benchmarks/bench.py
 ```
 
-43 tests cover every scorer (including empty output, invalid JSON, sequence
-disorder, and parameter mismatch), report aggregation and tag grouping,
-threshold behavior, agent-exception handling, and replay consistency.
+## How it works
+
+### Scorers and composition
+
+Every scorer is a pure function of (case, trace) returning a 0–1
+`ScoreResult` with a reason string. Structural scorers award partial credit
+per satisfied check, so a JSON answer missing one of three keys scores 2/3
+with the failed checks named. Scorers compose declaratively in case configs:
+
+```python
+from agent_eval_kit import EvalCase, Step, ToolCall, Trace, score_trace
+
+case = EvalCase.from_dict({
+    "id": "refund", "prompt": "refund my order",
+    "scorers": [{"type": "weighted", "weights": [2, 1], "scorers": [
+        {"type": "tool_sequence", "expected_sequence": ["lookup_order", "issue_refund"]},
+        {"type": "not", "scorer": {"type": "regex", "pattern": "error|failed"}},
+    ]}],
+})
+trace = Trace(case_id="refund", final_output="Refund issued.")
+trace.steps.append(Step(kind="tool_call", tool_call=ToolCall(name="lookup_order")))
+trace.steps.append(Step(kind="tool_call", tool_call=ToolCall(name="issue_refund")))
+print(score_trace(case, trace)[0].score)   # 1.0
+```
+
+### Statistical comparison
+
+A pass-rate difference on 50 cases can be pure noise. `compare_reports`
+aligns two reports by case id and reports per-case deltas, win/tie/loss
+counts, pass↔fail flips, a paired-bootstrap confidence interval for the mean
+score difference, an exact sign test, and Cohen's dz — all seeded and
+reproducible. `check_regressions` turns that into a gate with thresholds you
+control, including a `require_significant` mode where aggregate drops only
+fail the gate when the bootstrap CI excludes zero.
+
+### Repeated runs: pass@k, pass^k, flakiness
+
+For stochastic agents, one run is an anecdote. `analyze_repeated` takes N
+reports of the same dataset and computes per-case pass@k (probability at
+least one of k attempts passes, unbiased combinatorial estimator), pass^k
+(probability all k pass — the reliability view), majority pass rate, and
+flaky classification. `detect_flaky` lists cases whose outcome flips across
+runs, ranked by flakiness.
+
+### Datasets: JSONL, validation, leakage
+
+```python
+from agent_eval_kit import load_cases_jsonl, validate_dataset
+
+text = "\n".join([
+    '{"id": "cap", "prompt": "capital of france", "scorers": [{"type": "exact", "expected": "Paris"}]}',
+    '{"id": "bad-row", "prompt": ',
+    '{"id": "sum", "prompt": "2 + 2", "scorers": [{"type": "numeric_tolerance", "expected_value": 4, "tolerance": 0.01}]}',
+])
+loaded = load_cases_jsonl(text)
+print(f"loaded {len(loaded.cases)} cases, {len(loaded.errors)} bad rows")
+for err in loaded.errors:
+    print(f"  line {err.line}: {err.message}")
+print("dataset ok:", validate_dataset(loaded.cases).ok)
+```
+
+JSONL loading never aborts on the first bad row: valid cases load, and every
+broken row is reported with its line number. `validate_dataset` additionally
+flags duplicate prompts, scorer configs that fail to build, and
+near-duplicate prompts (token-set Jaccard similarity). `check_leakage`
+verifies a test set does not leak into train (shared ids, exact prompt
+overlap, near-duplicates), and `stratified_split` makes deterministic
+tag-stratified train/test splits.
+
+### Cost and latency accounting
+
+The kit never calls a model API, so it cannot observe usage by itself —
+usage is attached to traces explicitly and priced against a pricing table
+you supply (no provider prices are baked in, because rates change and stale
+prices make every figure quietly wrong):
+
+```python
+from agent_eval_kit import (
+    ModelPricing, PricingTable, Runner, attach_usage,
+    load_cases_from_dicts, make_fake_agent, summarize_costs,
+)
+
+report = Runner(make_fake_agent()).run(load_cases_from_dicts([
+    {"id": "cap", "prompt": "What is the capital of France?",
+     "scorers": [{"type": "exact", "expected": "Paris"}]},
+    {"id": "sum", "prompt": "What is 2 + 2?",
+     "scorers": [{"type": "numeric_tolerance", "expected_value": 4, "tolerance": 0.01}]},
+]))
+attach_usage(report, {"cap": {"prompt_tokens": 100, "completion_tokens": 10},
+                      "sum": {"prompt_tokens": 100, "completion_tokens": 10}})
+costs = summarize_costs(report, PricingTable(default=ModelPricing(1.0, 2.0)))
+print(f"run cost: {costs.total_cost:.2f} {costs.currency}")
+```
+
+`summarize_costs` reports total spend, cost per case, cost per passing case,
+per-tag cost, cases missing usage or pricing, and latency percentiles from
+the trace clock.
+
+### Reports and export
+
+Reports render as dict, plain text, Markdown, or a single self-contained
+HTML file (inline CSS, all agent output HTML-escaped — agent text is
+untrusted). `write_report` / `write_comparison` pick the format from the
+file suffix. Comparisons and regression gates have their own Markdown/HTML
+renderers.
+
+## FAQ
+
+**Does it call an LLM or need an API key?** No. It is an offline harness:
+your agent callable may wrap a provider SDK, but the kit itself makes no
+network calls and needs no keys. The built-in fake agent and recorded-trace
+replay make the whole pipeline testable offline.
+
+**Why rule-based scorers instead of LLM-as-judge?** Determinism and cost.
+Rule-based scores are reproducible forever (same trace, same score), free,
+and explainable check-by-check. For open-ended quality judgments you can
+still plug in your own scorer object — anything with `name` and
+`score(case, trace)` works — but the kit ships no judge of its own.
+
+**How do I evaluate a stochastic agent?** Run it N times and use
+`analyze_repeated` for pass@k / pass^k / flakiness instead of trusting a
+single pass rate. For before/after decisions, `check_regressions` with
+`require_significant=True` avoids gating on noise.
+
+**Can it run in CI?** Yes — that is the regression gate's job. It produces a
+verdict with reasons; exit non-zero on `gate.passed == False`. The repo
+ships a GitHub Actions workflow at `ci/tests.yml` (move it to
+`.github/workflows/` to enable).
+
+**How large can datasets get?** Scoring is linear and fast (see benchmarks).
+Near-duplicate and leakage scans are O(n²) in case count, which is fine for
+typical eval sets (hundreds to a few thousand cases) and documented as such.
+
+**Where do token counts come from?** From you: `attach_usage` or
+`trace.metadata["usage"]`, in OpenAI/Anthropic-style shapes. Cases without
+usage are reported, not silently priced at zero.
+
+## How this differs from heavyweight eval frameworks
+
+Full eval platforms (hosted dashboards, dataset registries, provider
+integrations, LLM judges, experiment tracking) solve a broader problem and
+are the right tool when you need collaboration, hosted storage, or managed
+judges. agent-eval-kit deliberately solves the narrower problem of
+*trustworthy offline measurement*:
+
+- **Zero dependencies, stdlib only** — it runs anywhere Python 3.11+ runs,
+  including locked-down CI, and there is no dependency tree to audit.
+- **Deterministic by construction** — injectable clocks, seeded bootstrap,
+  pure scoring; a result can be reproduced byte-for-byte months later.
+- **Statistics first** — CIs, sign tests, effect sizes, and pass@k are core,
+  not add-ons, so "v2 is better" comes with evidence.
+- **No service, no account, no telemetry** — reports are files you own.
+
+The trade-off is equally explicit: no hosted UI, no built-in model
+providers, no LLM judge, no dataset hosting. If you need those, use a
+platform; if you need a small, auditable measurement layer you can vendor
+into a repo, this is it.
+
+## Development
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests   # 132 tests
+PYTHONPATH=src python3 examples/demo.py
+PYTHONPATH=src python3 examples/regression_gate.py
+PYTHONPATH=src python3 benchmarks/bench.py
+```
+
+Tests include randomized reference checks: aggregate statistics against the
+`statistics` module, bootstrap intervals against brute-force enumeration,
+pass@k against subset enumeration, and ranking against naive sorts — all
+with fixed seeds. CI workflow content lives at `ci/tests.yml` (Python
+3.11/3.12, unittest).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See `LICENSE`.

@@ -306,13 +306,25 @@ SCORER_TYPES: dict[str, type] = {
 
 
 def build_scorer(config: Mapping[str, Any]) -> Any:
-    """Build a scorer instance from a config dict with a ``type`` key."""
+    """Build a scorer instance from a config dict with a ``type`` key.
+
+    Composite types (``weighted``, ``all_of``, ``any_of``, ``not``,
+    ``threshold``) delegate to :mod:`agent_eval_kit.compose`.
+    """
     if not isinstance(config, Mapping):
         raise ValueError("scorer config must be a mapping")
     type_name = str(config.get("type", "")).strip()
+    if type_name in ("weighted", "all_of", "any_of", "not", "threshold"):
+        from .compose import build_composite
+
+        return build_composite(config)
     cls = SCORER_TYPES.get(type_name)
     if cls is None:
-        raise ValueError(f"unknown scorer type: {type_name!r} (known: {sorted(SCORER_TYPES)})")
+        raise ValueError(
+            f"unknown scorer type: {type_name!r} "
+            f"(known: {sorted(SCORER_TYPES)} + composites "
+            f"['all_of', 'any_of', 'not', 'threshold', 'weighted'])"
+        )
     kwargs = {k: v for k, v in config.items() if k != "type"}
     if cls is RegexScorer and isinstance(kwargs.get("flags"), str):
         flag_map = {"i": re.IGNORECASE, "m": re.MULTILINE, "s": re.DOTALL}

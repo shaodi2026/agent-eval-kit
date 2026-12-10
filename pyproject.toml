@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-eval-kit"
-version = "0.1.0"
-description = "Deterministic, dependency-free evaluation toolkit for LLM agents: rule-based scorers, trace recording, replay, and aggregate reports."
+version = "2.0.0"
+description = "Deterministic, dependency-free offline evaluation harness for LLM agents: rule-based scorers with composition, statistical run comparison, regression gating, pass@k consistency metrics, and cost/latency accounting."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Di Shao" }]
-keywords = ["llm", "agent", "evaluation", "testing", "deterministic"]
+keywords = ["llm", "agent", "evaluation", "testing", "deterministic", "regression", "bootstrap", "pass@k"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
@@ -18,7 +18,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/xx6708603-sys/agent-eval-kit"
+Homepage = "https://github.com/shaodi2026/agent-eval-kit"
 
 [tool.setuptools.packages.find]
 where = ["src"]

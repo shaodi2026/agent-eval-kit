@@ -1,0 +1,74 @@
+# agent-eval-kit
+
+> Zero-dependency, offline evaluation harness for LLM agents. Deterministic
+> rule-based scoring, statistical run comparison, regression gating, and
+> cost/latency accounting. Pure Python 3.11+ standard library; makes no
+> network calls and calls no model API itself — the user supplies any
+> callable agent `prompt -> output` (optionally with tool calls).
+
+Version: 2.0.0. License: MIT. Tests: 132 (unittest, stdlib only).
+
+## Run
+
+- Demo: `PYTHONPATH=src python3 examples/demo.py`
+- Regression-gate demo: `PYTHONPATH=src python3 examples/regression_gate.py`
+- Tests: `PYTHONPATH=src python3 -m unittest discover -s tests`
+- Benchmarks: `PYTHONPATH=src python3 benchmarks/bench.py`
+
+## Core API
+
+- Cases: `EvalCase`, `load_cases_from_dicts`, `load_cases_from_json`,
+  `load_cases_from_file`, `load_cases_jsonl` (per-row `RowError` report),
+  `dump_cases_jsonl`, `write_cases_jsonl`
+- Running: `Runner(agent, threshold=1.0).run(cases) -> EvalReport`,
+  `make_fake_agent()`, `replay(case, trace)`, `replay_report(cases, traces)`
+- Traces: `Trace`, `Step`, `ToolCall`, `TraceRecorder`, `ManualClock`,
+  `SystemClock`; traces serialize to/from JSON
+- Scorers (config `type` values): `exact`, `regex`, `json_structure`,
+  `tool_sequence`, `numeric_tolerance`; composition types `weighted`,
+  `all_of`, `any_of`, `not`, `threshold`. Build with `build_scorer(config)`.
+  Every scorer returns `ScoreResult(name, score 0..1, reason)`.
+- Reports: `EvalReport.to_dict() / to_text() / to_markdown()`,
+  `report_to_html(report)`, `write_report(report, path)` (json/md/html/txt)
+
+## Analysis API
+
+- Statistics (`stats`): `summarize`, `percentile`, `wilson_interval`,
+  `bootstrap_mean_ci(values, seed=...)`,
+  `paired_bootstrap_diff(a, b, seed=...)`, `sign_test(diffs)`,
+  `cohens_dz(diffs)`, `pass_at_k(n, c, k)`, `pass_all_k(n, c, k)`
+- Comparison: `compare_reports(baseline, candidate) -> RunComparison`,
+  `check_regressions(baseline, candidate, RegressionConfig(...)) ->
+  RegressionReport` with `.passed`, `.verdict`, `.reasons`, `.to_text()`
+- Repeated runs: `analyze_repeated(reports, ks=(1, 2))`,
+  `detect_flaky(reports)`, `score_summary(report)`, `histogram(values)`,
+  `rank_cases(report)`
+- Cost: `attach_usage(report, {case_id: {"prompt_tokens": n,
+  "completion_tokens": n}})`, `PricingTable.from_dict(...)`,
+  `summarize_costs(report, pricing)` (totals, cost per pass, latency
+  percentiles; missing usage/pricing reported, never silently zeroed)
+- Dataset hygiene: `validate_dataset(cases)`, `find_near_duplicates(cases,
+  threshold=0.9)`, `check_leakage(train, test)`,
+  `stratified_split(cases, test_ratio=0.2, seed=0)`
+- Export: `comparison_to_markdown/html`, `regression_to_markdown`,
+  `repeated_to_markdown`, `write_comparison(comp, path)`
+
+## Key semantics
+
+- Scoring is a pure function of (case, trace): replay always reproduces
+  scores. Agent exceptions become failed cases, never crashes.
+- All randomized procedures (bootstrap, splits) take an explicit `seed`
+  and are deterministic.
+- `compare_reports` aligns by case id; pass rates use shared cases only;
+  unshared ids are reported in `baseline_only` / `candidate_only`.
+- Token prices are never built in: `PricingTable` is caller-supplied.
+- Near-duplicate/leakage scans are O(n^2) token-Jaccard over prompts.
+
+## Files
+
+- `src/agent_eval_kit/` — cases, trace, scorers, compose, runner, report,
+  stats, compare, metrics, cost, dataset, export
+- `tests/test_eval.py` (core), `tests/test_v2.py` (statistics/comparison/
+  cost/dataset/export, incl. randomized reference tests)
+- `examples/demo.py`, `examples/regression_gate.py`, `benchmarks/bench.py`
+- `ci/tests.yml` — GitHub Actions workflow (move to `.github/workflows/`)
